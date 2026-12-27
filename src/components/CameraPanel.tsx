@@ -1,0 +1,110 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { Camera, SourceStatus } from '../../server/types.ts';
+import { useI18n } from '../i18n';
+import { filterCameras, mixByCountry, useTick } from '../lib';
+
+const PAGE = 12;
+
+function Picture({ camera, tick, lazy }: { camera: Camera; tick: number; lazy?: boolean }) {
+  const { t } = useI18n();
+  const [failed, setFailed] = useState(false);
+  useEffect(() => setFailed(false), [tick, camera.id]);
+  return failed
+    ? <span className="frame frame--empty">{t.noPicture}</span>
+    : <img className="frame" src={`/api/cameras/${camera.id}/image?t=${tick}`} alt={camera.name} loading={lazy ? 'lazy' : 'eager'} onError={() => setFailed(true)} />;
+}
+
+interface PanelProps {
+  cameras: Camera[] | null;
+  country: string | null;
+  query: string;
+  onOpen: (camera: Camera) => void;
+  onCountry: (code: string) => void;
+}
+
+export function CameraPanel({ cameras, country, query, onOpen, onCountry }: PanelProps) {
+  const { t, countryName } = useI18n();
+  const tick = useTick(60_000);
+  const [limit, setLimit] = useState(PAGE);
+  const matches = useMemo(() => {
+    const list = filterCameras(cameras ?? [], country, query);
+    return country ? list : mixByCountry(list);
+  }, [cameras, country, query]);
+  useEffect(() => setLimit(PAGE), [country, query]);
+  const covered = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const c of cameras ?? []) map.set(c.country, (map.get(c.country) ?? 0) + 1);
+    return [...map].sort((a, b) => b[1] - a[1]);
+  }, [cameras]);
+  const ready = cameras !== null && cameras.length > 0;
+  const uncovered = ready && country !== null && !covered.some(([c]) => c === country);
+
+  return (
+    <section className="panel" aria-labelledby="cameras-title">
+      <header className="panel__head">
+        <h2 id="cameras-title">{t.cameras}</h2>
+        <span role="status">{ready ? t.cameraCount(matches.length) : t.loading}</span>
+      </header>
+      <div className="panel__scroll" tabIndex={-1}>
+        {uncovered && <p className="empty">{t.noCameras(countryName(country))}</p>}
+        {ready && !uncovered && matches.length === 0 && <p className="empty">{t.noCameraMatch}</p>}
+        {(uncovered || country === null) && (
+          <div className="covered">
+            {uncovered && <p>{t.showCovered}</p>}
+            {covered.map(([c, n]) => <button key={c} type="button" className="chip" onClick={() => onCountry(c)}>{countryName(c)} {n}</button>)}
+          </div>
+        )}
+        <ul className="wall">
+          {matches.slice(0, limit).map((c) => (
+            <li key={c.id}>
+              <button type="button" onClick={() => onOpen(c)}>
+                <Picture camera={c} tick={tick} lazy />
+                <span className="wall__name">{c.name}</span>
+                <span className="wall__place">{countryName(c.country)}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+        {matches.length > limit && <button type="button" className="more" onClick={() => setLimit(limit + PAGE)}>{t.showMore}</button>}
+      </div>
+    </section>
+  );
+}
+
+interface ViewerProps { camera: Camera; network: SourceStatus | undefined; onClose: () => void; onLocate: (camera: Camera) => void }
+
+export function CameraViewer({ camera, network, onClose, onLocate }: ViewerProps) {
+  const { t, countryName } = useI18n();
+  const dialog = useRef<HTMLDialogElement>(null);
+  const tick = useTick(15_000);
+  const [clip, setClip] = useState(camera.hasVideo);
+  useEffect(() => { if (!dialog.current?.open) dialog.current?.showModal(); }, []);
+
+  return (
+    <dialog ref={dialog} className="viewer" aria-labelledby="viewer-title" onClose={onClose} onClick={(e) => { if (e.target === dialog.current) dialog.current.close(); }}>
+      <div className="viewer__body">
+        <header>
+          <div>
+            <h2 id="viewer-title">{camera.name}</h2>
+            <p>{[camera.area, countryName(camera.country)].filter(Boolean).join(', ')} <span className="coords">{camera.lat.toFixed(4)}, {camera.lng.toFixed(4)}</span></p>
+          </div>
+          <button type="button" onClick={() => dialog.current?.close()}>{t.close}</button>
+        </header>
+        {clip
+          ? <video className="frame" src={`/api/cameras/${camera.id}/video`} autoPlay loop muted playsInline controls onError={() => setClip(false)} />
+          : <Picture camera={camera} tick={tick} />}
+        <footer>
+          {camera.hasVideo && (
+            <div className="switch" role="group">
+              <button type="button" aria-pressed={!clip} onClick={() => setClip(false)}>{t.still}</button>
+              <button type="button" aria-pressed={clip} onClick={() => setClip(true)}>{t.clip}</button>
+            </div>
+          )}
+          <button type="button" onClick={() => onLocate(camera)}>{t.onGlobe}</button>
+          {network && <p>{t.operator}: <a href={network.homepage} target="_blank" rel="noopener noreferrer">{network.name}</a></p>}
+          {!clip && <p>{t.updates}</p>}
+        </footer>
+      </div>
+    </dialog>
+  );
+}

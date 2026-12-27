@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+
+  docker:
+    needs: test-build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -t openscope:ci .
+      - name: Smoke test
+        run: |
+          docker run -d --name openscope -p 8787:8787 openscope:ci
+          for i in $(seq 1 15); do curl -fsS http://localhost:8787/healthz && break; sleep 1; done
+          curl -fsS http://localhost:8787/ | grep -q '<div id="root">'
+          curl -fsS http://localhost:8787/api/status | grep -q '"tfl"'
+          docker rm -f openscope
