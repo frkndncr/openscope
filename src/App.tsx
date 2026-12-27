@@ -1,15 +1,15 @@
 import { Component, Suspense, lazy, useEffect, useMemo, useState, type ReactNode } from 'react';
-import type { Camera, Country, Lang, SourceStatus, Story, WorldEvent } from '../server/types.ts';
+import type { Advisory, Camera, Country, Imagery, Lang, NewsPage, SourceStatus, StoryPoint, WorldEvent } from '../server/types.ts';
 import { CameraPanel, CameraViewer } from './components/CameraPanel';
-import type { Focus, Layers } from './components/Globe';
 import { NewsPanel } from './components/NewsPanel';
 import { SourcesDialog } from './components/SourcesDialog';
 import { I18nContext, makeI18n } from './i18n';
-import { usePolling, type NewsFilter } from './lib';
+import { newsParams, usePolling, useSettled, type NewsFilter } from './lib';
+import type { Focus, Viewport } from './map/WorldMap';
 
-const Globe = lazy(() => import('./components/Globe'));
+const WorldMap = lazy(() => import('./map/WorldMap'));
 
-class GlobeBoundary extends Component<{ fallback: ReactNode; children: ReactNode }, { failed: boolean }> {
+class MapBoundary extends Component<{ fallback: ReactNode; children: ReactNode }, { failed: boolean }> {
   override state = { failed: false };
   static getDerivedStateFromError() { return { failed: true }; }
   override render() { return this.state.failed ? this.props.fallback : this.props.children; }
@@ -20,6 +20,8 @@ const savedLang = (): Lang => {
   return saved === 'tr' || saved === 'en' ? saved : navigator.language.startsWith('tr') ? 'tr' : 'en';
 };
 
+const PAGE = 40;
+const NONE: never[] = [];
 type View = 'news' | 'globe' | 'cameras';
 
 export function App() {
@@ -28,21 +30,28 @@ export function App() {
   const { t, countryName } = i18n;
   useEffect(() => { document.documentElement.lang = lang; localStorage.setItem('lang', lang); }, [lang]);
 
-  const news = usePolling<Story[]>('/api/news', 60_000);
-  const cameras = usePolling<Camera[]>('/api/cameras', 10 * 60_000);
-  const events = usePolling<WorldEvent[]>('/api/events', 5 * 60_000);
-  const status = usePolling<SourceStatus[]>('/api/status', 30_000);
-  const countries = usePolling<Country[]>('/api/countries', 24 * 3600_000);
-
-  const [filter, setFilter] = useState<NewsFilter>({ country: null, category: null, hours: 24, query: '', sort: 'newest' });
-  const [layers, setLayers] = useState<Layers>({ cameras: true, hazards: true, news: true });
+  const [filter, setFilter] = useState<NewsFilter>({ country: null, category: null, lang: null, kind: null, hours: 24, query: '', sort: 'newest' });
+  const [limit, setLimit] = useState(PAGE);
   const [camera, setCamera] = useState<Camera | null>(null);
   const [focus, setFocus] = useState<Focus | null>(null);
+  const [viewport, setViewport] = useState<Viewport | null>(null);
   const [showSources, setShowSources] = useState(false);
+  const [panels, setPanels] = useState(true);
   const [view, setView] = useState<View>('globe');
 
-  const patch = (p: Partial<NewsFilter>) => setFilter((f) => ({ ...f, ...p }));
-  const pickCountry = (code: string | null) => { setFocus(null); patch({ country: code }); };
+  const query = useSettled(filter.query, 300);
+  const params = newsParams({ ...filter, query });
+  const news = usePolling<NewsPage>(`/api/news?${params}&limit=${limit}`, 60_000);
+  const points = usePolling<StoryPoint[]>(`/api/news/points?${params}`, 2 * 60_000);
+  const cameras = usePolling<Camera[]>('/api/cameras', 10 * 60_000);
+  const events = usePolling<WorldEvent[]>('/api/events', 5 * 60_000);
+  const imagery = usePolling<Imagery>('/api/imagery', 2 * 60_000);
+  const status = usePolling<SourceStatus[]>('/api/status', 30_000);
+  const countries = usePolling<Country[]>('/api/countries', 24 * 3600_000);
+  const advisories = usePolling<Record<string, Advisory>>('/api/advisories', 3600_000);
+
+  const patch = (p: Partial<NewsFilter>) => { setLimit(PAGE); setFilter((f) => ({ ...f, ...p })); };
+  const pickCountry = (code: string | null) => { setFocus(null); setViewport(null); patch({ country: code }); };
 
   const sortedCountries = useMemo(
     () => (countries.data ?? []).map((c) => ({ code: c.code, label: countryName(c.code) })).sort((a, b) => a.label.localeCompare(b.label, lang)),
@@ -53,7 +62,7 @@ export function App() {
 
   return (
     <I18nContext.Provider value={i18n}>
-      <div className="app" data-view={view}>
+      <div className="app" data-view={view} data-panels={panels}>
         <header className="bar">
           <h1><img src="/icon.svg" alt="" width="26" height="26" />OpenScope</h1>
           <select aria-label={t.country} value={filter.country ?? ''} onChange={(e) => pickCountry(e.target.value || null)}>
@@ -72,23 +81,19 @@ export function App() {
 
         <main>
           <div className="stage">
-            <GlobeBoundary fallback={<p className="stage__note">{t.noWebgl}</p>}>
+            <MapBoundary fallback={<p className="stage__note">{t.noWebgl}</p>}>
               <Suspense fallback={<p className="stage__note">{t.loading}</p>}>
-                <Globe countries={countries.data ?? []} stories={news.data ?? []} cameras={cameras.data ?? []} events={events.data ?? []}
-                  layers={layers} selected={filter.country} focus={focus} onSelectCountry={pickCountry} onOpenCamera={setCamera} />
+                <WorldMap countries={countries.data ?? NONE} points={points.data ?? NONE} cameras={cameras.data ?? NONE} events={events.data ?? NONE} imagery={imagery.data}
+                  selected={filter.country} focus={focus} panels={panels} onTogglePanels={() => setPanels(!panels)}
+                  onSelectCountry={pickCountry} onOpenCamera={setCamera} onMove={setViewport} />
               </Suspense>
-            </GlobeBoundary>
-            <fieldset className="layers">
-              <legend className="sr-only">{t.layers}</legend>
-              {([['cameras', t.cameras], ['hazards', t.hazards], ['news', t.newsVolume]] as const).map(([key, text]) => (
-                <label key={key} data-layer={key}>
-                  <input type="checkbox" checked={layers[key]} onChange={(e) => setLayers({ ...layers, [key]: e.target.checked })} />{text}
-                </label>
-              ))}
-            </fieldset>
+            </MapBoundary>
           </div>
-          <div className="side side--news"><NewsPanel stories={news.data} filter={filter} onFilter={patch} onCountry={pickCountry} /></div>
-          <div className="side side--cameras"><CameraPanel cameras={cameras.data} country={filter.country} query={filter.query} onOpen={setCamera} onCountry={pickCountry} /></div>
+          <div className="side side--news">
+            <NewsPanel page={news.data} filter={filter} limit={limit} advisory={filter.country ? advisories.data?.[filter.country] : undefined}
+              onFilter={patch} onCountry={pickCountry} onMore={() => setLimit(limit + PAGE)} />
+          </div>
+          <div className="side side--cameras"><CameraPanel cameras={cameras.data} country={filter.country} query={query} view={viewport} onOpen={setCamera} onCountry={pickCountry} /></div>
         </main>
 
         <nav className="tabs">
@@ -97,7 +102,7 @@ export function App() {
 
         {camera && (
           <CameraViewer key={camera.id} camera={camera} network={sources.find((s) => s.group === 'cameras' && s.id === camera.network)} onClose={() => setCamera(null)}
-            onLocate={(c) => { setCamera(null); setView('globe'); setFocus({ lat: c.lat, lng: c.lng, altitude: 0.06 }); }} />
+            onLocate={(c) => { setCamera(null); setView('globe'); setFocus({ lat: c.lat, lng: c.lng, zoom: 16 }); }} />
         )}
         {showSources && <SourcesDialog sources={sources} onClose={() => setShowSources(false)} />}
       </div>

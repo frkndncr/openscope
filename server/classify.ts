@@ -12,7 +12,7 @@ export function fold(text: string): string {
 const ALIASES: Record<string, string> = {
   AE: 'uae|emirates|emirati|dubai|abu dhabi|bae', AF: 'afghan|afghans|kabul|taliban', AL: 'albanian', AM: 'armenian|yerevan|erivan', AR: 'argentine|argentinian|buenos aires',
   AT: 'austrian|vienna|viyana', AU: 'australian|australians|canberra|sydney|melbourne', AZ: 'azerbaijani|baku', BA: 'bosnian|sarajevo|bosnia|bosna', BD: 'bangladeshi|dhaka', BE: 'belgian', BG: 'bulgarian',
-  BR: 'brazilian|brasilia|lula', BY: 'belarusian|minsk|lukashenko', CA: 'canadian|canadians|ottawa|toronto', CD: 'dr congo|drc|kinshasa|congolese', CF: 'central african republic', CH: 'swiss', CL: 'chilean',
+  BR: 'brazilian|brasilia|lula', BY: 'belarusian|minsk|lukashenko', CA: 'canadian|canadians|ottawa|toronto', CD: 'dr congo|drc|congo|kinshasa|congolese', CF: 'central african republic', CH: 'swiss', CL: 'chilean',
   CN: 'chinese|beijing|pekin|shanghai|xi jinping', CO: 'colombian|bogota', CU: 'cuban|havana', CY: 'cypriot|nicosia', CZ: 'czech|prague|czechia', DE: 'german|germans|berlin|alman', DK: 'danish|copenhagen',
   EG: 'egyptian|cairo|kahire', ES: 'spanish|madrid|barcelona|catalan', ET: 'ethiopian|addis ababa|tigray', FI: 'finnish|helsinki', FR: 'french|paris|macron|fransiz',
   GB: 'uk|britain|british|england|scotland|wales|london|londra|ingiltere|ingiliz|downing street|northern ireland', GE: 'georgian|tbilisi', GR: 'greek|athens|yunan|atina', HK: 'hong kong', HT: 'haitian|port-au-prince', HU: 'hungarian|budapest|orban',
@@ -68,7 +68,7 @@ export function findCountries(title: string, summary: string, lang: Lang): strin
 /** Folded word stems. A trailing $ means whole word only. */
 const STEMS: Record<Exclude<Category, 'general'>, string> = {
   military:
-    'military|army$|navy$|naval|air force|troops|soldier|missile|airstrike|air strike|strike kills|strikes on|drone|warship|warplane|fighter jet|artillery|ceasefire|frontline|front line|offensive$|bombard|bombing|shelling|invasion|nato$|weapon|munition|tank$|tanks$|submarine|defence minist|defense minist|militant|rebels|war$|asker|ordu|fuze|iha$|siha$|saldiri|savas|ateskes|donanma|muhimmat|bombardiman|teror',
+    'military|army$|navy$|naval|air force|troops|soldier|missile|airstrike|air strike|strike kills|strikes on|drone|warship|warplane|fighter jet|artillery|ceasefire|frontline|front line|offensive$|bombard|bombing|shelling|invasion|nato$|weapon|munition|tank$|tanks$|submarine|defence minist|defense minist|militant|rebels|houthi|hezbollah|hamas$|war$|asker|ordu|fuze|iha$|siha$|saldiri|savas|ateskes|donanma|muhimmat|bombardiman|teror',
   intelligence:
     'intelligence$|intelligence agenc|spy$|spies$|spying|espionage|cia$|mi6$|mi5$|fsb$|gru$|mossad|covert|surveillance|counterintelligence|osint|classified|double agent|sabotage|istihbarat|casus|ajan$|mit$ |gizli belge|sabotaj',
   cyber: 'cyber|hacker|hacked|hacking|malware|ransomware|phishing|data breach|vulnerabilit|zero-day|botnet|ddos|siber|fidye yazilim|veri sizinti',
@@ -90,10 +90,27 @@ const stemPatterns = Object.entries(STEMS).map(([category, stems]) => {
   return [category as Category, new RegExp(`(?<![\\p{L}\\p{N}])(?:${parts.join('|')})`, 'gu')] as const;
 });
 
+/** Category from the headline alone, or null when nothing matches. */
+export function categorizeStrict(title: string): Category | null {
+  const category = categorize(title, '');
+  return category === 'general' ? null : category;
+}
+
+/** Phrases that contain a category word but mean something else. Already folded. */
+const MISLEADING = /artificial intelligence|yapay zeka|emotional intelligence|heart attack|kalp krizi|(?:bicakli|silahli|kopek|cinsel|satirli|sopali) saldiri\w*|star wars|price war|cold war era|trade war|word war/gu;
+
+/** Entertainment, sport, and lifestyle, which world-press feeds are full of. */
+const NOISE = /\b(?:film|films|movie|movies|soap star|sitcom|netflix|box office|celebrity|actor|actress|album|playlist|quiz|recipe|horoscope|zodiac|quarterback|touchdown|nfl|nba|nhl|mlb|premier league|champions league|striker|goalkeeper|head coach|season finale|episode|trailer|gift guide|best deals|video game|xbox|playstation|dizi|dizisi|filmi|burc|magazin|super lig|badminton|cricket|rugby|tennis|basketball|volleyball|world cup|championship|grand prix|futbol|galatasaray|fenerbahce|besiktas|trabzonspor|survivor)\b/u;
+
+/** Court summonses and tender notices that Turkish papers are paid to print. */
+const NOTICE = /^t\.? ?c\.? |\b(?:icra dairesi|(?:hukuk|ceza|kadastro|is) mahkemesi)$/;
+
+export const isNoise = (title: string) => NOISE.test(fold(title)) || NOTICE.test(fold(title).trim());
+
 /** Highest-scoring category: a headline hit counts three times a summary hit. */
 export function categorize(title: string, summary: string, fallback: Category = 'general'): Category {
-  const head = fold(title);
-  const body = fold(summary);
+  const head = fold(title).replace(MISLEADING, ' ');
+  const body = fold(summary).replace(MISLEADING, ' ');
   let best = fallback;
   let bestScore = 0;
   for (const [category, pattern] of stemPatterns) {

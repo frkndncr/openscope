@@ -24,6 +24,8 @@
   },
   "include": [
     "vite.config.ts",
-    "server"
+    "server",
+    "shared",
+    "scripts"
   ]
 }

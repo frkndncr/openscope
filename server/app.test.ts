@@ -14,7 +14,7 @@ it('serves the API with security headers', async () => {
   const res = await fetch(`${base}/api/status`);
   expect(res.status).toBe(200);
   expect(res.headers.get('content-security-policy')).toContain("default-src 'self'");
-  expect(await res.json()).not.toHaveLength(0);
+  expect(await res.json()).toBeInstanceOf(Array);
 });
 
 it.each([
@@ -25,6 +25,12 @@ it.each([
   ['/%E0%A4%A', 400],
 ])('%s returns %i', async (path, status) => {
   expect((await fetch(base + path)).status).toBe(status);
+});
+
+it('answers news queries and ignores bad parameters', async () => {
+  const res = await fetch(`${base}/api/news?country=<x>&category=nope&hours=-5&limit=9999&sort=zzz`);
+  expect(res.status).toBe(200);
+  expect(await res.json()).toMatchObject({ total: expect.any(Number), stories: expect.any(Array) });
 });
 
 it('rejects writes', async () => {

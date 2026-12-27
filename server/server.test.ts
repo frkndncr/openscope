@@ -2,8 +2,13 @@
 import { describe, expect, it } from 'vitest';
 import { categorize, findCountries } from './classify.ts';
 import type { Feed } from './feeds.ts';
-import { sniff } from './media.ts';
-import { groupStories, parseFeed } from './news.ts';
+import { openDb } from './db.ts';
+import { checked, readDefaultTime } from './imagery.ts';
+import { batchNames, parseGkg, readPlaces } from './gdelt.ts';
+import { isPlaceholder, sniff } from './media.ts';
+import { NewsStore, parseFeed, type NewsQuery } from './news.ts';
+import { expose } from '../src/map/sentinel.ts';
+import { project, unproject, utm } from '../shared/geo.ts';
 
 const feed: Feed = { id: 'x', outlet: 'X', kind: 'public', lang: 'en', homepage: 'https://x.test', url: 'https://x.test/rss' };
 const now = Date.parse('2026-12-27T12:00:00Z');
@@ -41,6 +46,8 @@ describe('categories', () => {
     ['Cumhurbaşkanı seçim tarihini açıkladı', 'politics'],
     ['Sağlık Bakanlığı salgın uyarısı yaptı', 'health'],
     ['Lost dog finds a home', 'general'],
+    ["Niğde'de bıçaklı saldırı: baba öldü", 'general'],
+    ['Artificial intelligence startup opens office', 'general'],
   ])('%s', (title, expected) => expect(categorize(title, '')).toBe(expected));
 });
 
@@ -64,22 +71,113 @@ describe('feed parsing', () => {
   });
 });
 
-describe('grouping', () => {
-  const at = (outlet: string, title: string, n: number) => parseFeed(rss(item(title, `https://x.test/${n}`)), { ...feed, outlet }, now)[0]!;
+describe('news store', () => {
+  const at = (outlet: string, title: string, n: number, date?: string) => parseFeed(rss(item(title, `https://x.test/${n}`, date)), { ...feed, outlet }, now)[0]!;
+  const query: NewsQuery = { hours: 24, sort: 'reported', limit: 10, offset: 0 };
+  const articles = [
+    at('A', 'Student movement declares victory in Serbia election', 1),
+    at('B', 'Serbia student movement declares election victory', 2),
+    at('B', 'Student movement declares election victory in Serbia, again', 3),
+    at('C', 'Ebola cases rise in Congo', 4),
+  ];
 
-  it('groups the same story and counts each outlet once', () => {
-    const grouped = groupStories([
-      at('A', 'Student movement declares victory in Serbia election', 1),
-      at('B', 'Serbia student movement declares election victory', 2),
-      at('B', 'Student movement declares election victory in Serbia, again', 3),
-      at('C', 'Ebola cases rise in Congo', 4),
+  it('groups the same story, counts each outlet once, and ignores repeats', () => {
+    const store = new NewsStore(openDb(':memory:'), now);
+    expect(store.add(articles)).toBe(4);
+    expect(store.add(articles)).toBe(0);
+    const { total, counts, stories } = store.search(query, now);
+    expect(total).toBe(2);
+    expect(counts).toMatchObject({ politics: 1, health: 1 });
+    expect(stories[0]).toMatchObject({ outletCount: 2, countries: ['RS'] });
+    expect(stories[0]!.others.map((o) => o.outlet)).toEqual(['B']);
+  });
+
+  it('filters by country, subject, and text', () => {
+    const store = new NewsStore(openDb(':memory:'), now);
+    store.add(articles);
+    const titles = (q: Partial<NewsQuery>) => store.search({ ...query, ...q }, now).stories.map((s) => s.title);
+    expect(titles({ country: 'CD' })).toEqual(['Ebola cases rise in Congo']);
+    expect(titles({ category: 'politics' })).toHaveLength(1);
+    expect(titles({ q: 'EBOLA congo' })).toHaveLength(1);
+    expect(titles({ q: "'; DROP TABLE stories" })).toEqual([]);
+  });
+
+  it('keeps grouping after a restart, and forgets old stories', () => {
+    const db = openDb(':memory:');
+    new NewsStore(db, now).add(articles.slice(0, 1));
+    const store = new NewsStore(db, now);
+    store.add(articles.slice(1, 2));
+    expect(store.search(query, now).total).toBe(1);
+    store.prune(now + 8 * 24 * 3600_000);
+    expect(store.size()).toBe(0);
+  });
+});
+
+describe('GDELT', () => {
+  const place = '4#Kyiv, Kyyiv, Misto, Ukraine#UP#UP12##50.4333#30.5167#-1044367#90';
+  const line = (title: string, themes = '') => {
+    const f = Array<string>(27).fill('');
+    Object.assign(f, { 1: '20261227110000', 2: '1', 3: 'example.com', 4: 'https://example.com/a', 8: themes, 10: `${place};${place}`, 26: `<PAGE_TITLE>${title}</PAGE_TITLE>` });
+    return f.join('\t');
+  };
+
+  it('lists quarter-hour batches', () => {
+    expect(batchNames(Date.parse('2026-12-27T00:07:00Z'), 2)).toEqual([
+      '20261227000000.gkg.csv.zip', '20261227000000.translation.gkg.csv.zip', '20261226234500.gkg.csv.zip', '20261226234500.translation.gkg.csv.zip',
     ]);
-    expect(grouped).toHaveLength(2);
-    expect(grouped.find((g) => g.title.includes('Serbia') || g.title.includes('Student'))?.others).toHaveLength(1);
+  });
+
+  it('places a story in the city it is about', () => {
+    expect(parseGkg(line('Missile strike hits power station overnight | Example'), now)).toMatchObject([
+      { title: 'Missile strike hits power station overnight', category: 'military', countries: ['UA'], place: 'Kyiv', lat: 50.4333, lang: 'en', published: Date.parse('2026-12-27T11:00:00Z') },
+    ]);
+  });
+
+  it('drops sport, showbiz, and broken rows', () => {
+    expect(parseGkg([line('Striker scores twice as the team wins again'), line('War film tops the box office this weekend'), 'x\ty'].join('\n'), now)).toEqual([]);
+  });
+
+  it('does not place a story in a city mentioned once', () => {
+    expect(readPlaces(place, 'Talks resume')).toMatchObject({ countries: ['UA'], lat: null });
+    expect(readPlaces(place, 'Talks resume in Kyiv')).toMatchObject({ name: 'Kyiv' });
+  });
+});
+
+describe('live satellite pictures', () => {
+  it('reads the newest time and refuses stale ones', () => {
+    const recent = new Date(Math.floor(Date.now() / 600_000) * 600_000 - 1800_000).toISOString().replace('.000Z', 'Z');
+    expect(readDefaultTime(`<Dimension name="elevation" default="0"/><Dimension name="time" default="${recent}" units="ISO8601">`)).toBe(recent);
+    expect(readDefaultTime('<x/>')).toBeNull();
+    expect(checked('2026-12-20T00:00:00Z', now)).toBeNull();
+  });
+});
+
+describe('map projection', () => {
+  it.each([[41.01, 28.98, 32635], [-33.87, 151.21, 32756]])('round-trips %f, %f', (lat, lng, epsg) => {
+    const zone = utm(epsg);
+    const [backLng, backLat] = unproject(...project(lng, lat, zone), zone);
+    expect(backLng).toBeCloseTo(lng, 5);
+    expect(backLat).toBeCloseTo(lat, 5);
   });
 });
 
 it('identifies media by content', () => {
   expect(sniff(Buffer.from([0xff, 0xd8, 0xff, 0xe0]))).toBe('image/jpeg');
   expect(sniff(Buffer.from('<html><script>'))).toBeNull();
+});
+
+it('treats one picture from two cameras as an off-air card', () => {
+  const card = Buffer.from('card');
+  expect(isPlaceholder('a', card)).toBe(false);
+  expect(isPlaceholder('a', card)).toBe(false);
+  expect(isPlaceholder('b', card)).toBe(true);
+});
+
+it('exposes raw satellite bands evenly and leaves gaps transparent', () => {
+  const ramp = Array.from({ length: 2300 }, (_, i) => (i === 0 ? 0 : 1000 + i));
+  const out = expose([ramp, ramp, ramp]);
+  expect(out[3]).toBe(0);
+  expect(out[4 * 1 + 3]).toBe(255);
+  expect(out[4 * 1200]).toBeGreaterThan(out[4 * 400]!);
+  expect(out[4 * 2299]).toBe(255);
 });

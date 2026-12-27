@@ -1,8 +1,8 @@
 {
   "name": "openscope",
   "private": true,
-  "version": "1.0.0",
-  "description": "Open-source OSINT dashboard: live world news by country, public CCTV networks, and natural hazards on a 3D globe.",
+  "version": "2.0.0",
+  "description": "Open-source OSINT dashboard: live world news by country, public CCTV networks, and natural hazards on a live satellite globe.",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -14,15 +14,17 @@
     "build": "tsc -b && vite build",
     "start": "node server/index.ts",
     "typecheck": "tsc -b",
-    "test": "vitest run"
+    "test": "vitest run",
+    "check:cameras": "node scripts/check-cameras.ts"
   },
   "dependencies": {
     "@fontsource-variable/archivo": "^6.0.1",
     "fast-xml-parser": "^5.12.2",
-    "globe.gl": "^2.46.2",
+    "geotiff": "^3.0.5",
+    "hls.js": "^1.7.5",
+    "maplibre-gl": "^6.23.1",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1",
-    "three": "^0.188.0"
+    "react-dom": "^19.3.1"
   },
   "devDependencies": {
     "@testing-library/dom": "^10.4.2",
@@ -32,7 +34,6 @@
     "@types/node": "^26.6.12",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
-    "@types/three": "^0.188.0",
     "@vitejs/plugin-react": "^6.4.0",
     "jsdom": "^31.3.0",
     "typescript": "^7.1.2",

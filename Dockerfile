@@ -7,12 +7,15 @@ RUN npm run build && npm prune --omit=dev
 
 FROM node:24-alpine
 WORKDIR /app
-ENV NODE_ENV=production HOST=0.0.0.0 PORT=8787
+ENV NODE_ENV=production HOST=0.0.0.0 PORT=8787 DATA_DIR=/data
 COPY --from=build /app/package.json ./
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/server ./server
+COPY --from=build /app/shared ./shared
 COPY --from=build /app/dist ./dist
+RUN mkdir /data && chown node:node /data
 USER node
+VOLUME /data
 EXPOSE 8787
 HEALTHCHECK CMD wget -qO- http://127.0.0.1:8787/healthz || exit 1
 CMD ["node", "server/index.ts"]

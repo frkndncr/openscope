@@ -8,8 +8,13 @@ export class HttpError extends Error {}
 export async function fetchBytes(
   url: string,
   { timeoutMs = 20_000, maxBytes = 12_000_000, redirect = 'follow' as RequestRedirect } = {},
-): Promise<{ body: Buffer; type: string }> {
+): Promise<{ body: Buffer; type: string; location: string | null }> {
   const res = await fetch(url, { headers: HEADERS, redirect, signal: AbortSignal.timeout(timeoutMs) });
+  const location = res.headers.get('location');
+  if (redirect === 'manual' && res.status >= 300 && res.status < 400 && location) {
+    await res.body?.cancel();
+    return { body: Buffer.alloc(0), type: '', location };
+  }
   if (!res.ok || !res.body) throw new HttpError(`HTTP ${res.status}`);
   const chunks: Uint8Array[] = [];
   let size = 0;
@@ -18,7 +23,7 @@ export async function fetchBytes(
     if (size > maxBytes) throw new HttpError('Response too large');
     chunks.push(chunk);
   }
-  return { body: Buffer.concat(chunks), type: res.headers.get('content-type') ?? '' };
+  return { body: Buffer.concat(chunks), type: res.headers.get('content-type') ?? '', location: null };
 }
 
 export async function fetchText(url: string): Promise<string> {

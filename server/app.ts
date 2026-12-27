@@ -2,9 +2,12 @@ import { readFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { extname, resolve, sep } from 'node:path';
 import { gzipSync } from 'node:zlib';
+import { STREAM_HOSTS } from './cameras/networks.ts';
 import { COUNTRIES } from './classify.ts';
 import { getMedia } from './media.ts';
-import { getCameras, getEvents, getStatus, getStories } from './store.ts';
+import type { NewsQuery } from './news.ts';
+import { advisories, getCamera, getCameraJson, getEvents, getHosts, getStatus, imagery, news } from './store.ts';
+import { CATEGORIES, OUTLET_KINDS } from './types.ts';
 
 const DIST = resolve(import.meta.dirname, '../dist');
 const TYPES: Record<string, string> = {
@@ -12,21 +15,67 @@ const TYPES: Record<string, string> = {
   '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.woff2': 'font/woff2',
 };
 
+/** Map tiles, satellite pictures, and live video that the browser fetches itself. */
+const MAP_HOSTS = [
+  'server.arcgisonline.com', 'gibs.earthdata.nasa.gov', 'view.eumetsat.int', 'tiles.openfreemap.org', 'api.rainviewer.com', 'tilecache.rainviewer.com',
+  's3.amazonaws.com', 'earth-search.aws.element84.com', 'sentinel-cogs.s3.us-west-2.amazonaws.com',
+];
+const CONNECT = [...MAP_HOSTS, ...STREAM_HOSTS].map((h) => `https://${h}`).join(' ');
+
 const SECURITY = {
-  // WebGL shader materials set inline styles; everything else is same-origin only.
   'Content-Security-Policy':
-    "default-src 'self'; img-src 'self' data: blob:; media-src 'self'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    `default-src 'self'; connect-src 'self' blob: ${CONNECT}; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
 };
 
-const API: Record<string, () => unknown> = {
-  '/api/news': getStories,
-  '/api/cameras': getCameras,
-  '/api/events': getEvents,
-  '/api/status': getStatus,
-  '/api/countries': () => COUNTRIES,
+const oneOf = <T extends string>(value: string | null, options: readonly T[]): T | undefined => options.find((o) => o === value);
+const clamp = (value: string | null, fallback: number, min: number, max: number) => {
+  const n = value === null ? fallback : Number(value);
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.floor(n))) : fallback;
 };
+
+function readQuery(p: URLSearchParams): NewsQuery {
+  const country = p.get('country');
+  const lang = p.get('lang');
+  return {
+    country: country && /^[A-Z]{2}$/.test(country) ? country : undefined,
+    lang: lang && /^[a-z]{2,3}$/.test(lang) ? lang : undefined,
+    category: oneOf(p.get('category'), CATEGORIES),
+    kind: oneOf(p.get('kind'), OUTLET_KINDS),
+    q: p.get('q')?.slice(0, 100),
+    hours: clamp(p.get('hours'), 24, 1, 168),
+    sort: oneOf(p.get('sort'), ['newest', 'reported'] as const) ?? 'newest',
+    limit: clamp(p.get('limit'), 40, 1, 200),
+    offset: clamp(p.get('offset'), 0, 0, 100_000),
+  };
+}
+
+const API: Record<string, (p: URLSearchParams) => string> = {
+  '/api/news': (p) => JSON.stringify(news.search(readQuery(p))),
+  '/api/news/points': (p) => JSON.stringify(news.points(readQuery(p))),
+  '/api/news/countries': (p) => JSON.stringify(news.byCountry(readQuery(p).hours)),
+  '/api/cameras': () => getCameraJson(),
+  '/api/events': () => JSON.stringify(getEvents()),
+  '/api/status': () => JSON.stringify(getStatus()),
+  '/api/countries': () => JSON.stringify(COUNTRIES),
+  '/api/advisories': () => JSON.stringify(advisories),
+  '/api/imagery': () => JSON.stringify(imagery),
+};
+
+/** Many viewers ask for the same thing, so answers are reused for a few seconds. */
+const answers = new Map<string, { at: number; body: string }>();
+function answer(path: string, params: URLSearchParams): string {
+  params.sort();
+  const key = `${path}?${params}`;
+  const hit = answers.get(key);
+  if (hit && Date.now() - hit.at < 10_000) return hit.body;
+  const body = API[path]!(params);
+  answers.delete(key);
+  answers.set(key, { at: Date.now(), body });
+  if (answers.size > 200) answers.delete(answers.keys().next().value!);
+  return body;
+}
 
 function send(req: IncomingMessage, res: ServerResponse, status: number, type: string, body: Buffer | string, cache = 'no-store') {
   let out = Buffer.from(body as string);
@@ -45,19 +94,23 @@ const sendJson = (req: IncomingMessage, res: ServerResponse, status: number, dat
 async function handle(req: IncomingMessage, res: ServerResponse) {
   if (req.method !== 'GET' && req.method !== 'HEAD') return sendJson(req, res, 405, { error: 'Method not allowed' });
   let path: string;
+  let params: URLSearchParams;
   try {
-    path = decodeURIComponent(new URL(req.url ?? '/', 'http://localhost').pathname);
+    const url = new URL(req.url ?? '/', 'http://localhost');
+    path = decodeURIComponent(url.pathname);
+    params = url.searchParams;
   } catch {
     return sendJson(req, res, 400, { error: 'Bad request' });
   }
 
   if (path === '/healthz') return send(req, res, 200, 'text/plain', 'ok');
-  if (Object.hasOwn(API, path)) return sendJson(req, res, 200, API[path]!());
+  if (Object.hasOwn(API, path)) return send(req, res, 200, TYPES['.json']!, answer(path, params));
 
   const media = /^\/api\/cameras\/([\w.-]{1,80})\/(image|video)$/.exec(path);
   if (media) {
     try {
-      const found = await getMedia(media[1]!, media[2] as 'image' | 'video');
+      const camera = getCamera(media[1]!);
+      const found = camera && (await getMedia(camera, getHosts(camera.network), media[2] as 'image' | 'video'));
       if (!found) return sendJson(req, res, 404, { error: 'Unknown camera' });
       res.setHeader('X-Fetched-At', new Date(found.at).toISOString());
       return send(req, res, 200, found.type, found.body, 'public, max-age=15');

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { Camera, Category, Story } from '../server/types.ts';
+import type { Camera, Category, OutletKind } from '../server/types.ts';
 
 export const CATEGORY_COLORS: Record<Category, string> = {
   politics: '#8ab8ff', military: '#ff7d66', intelligence: '#cda6ff', cyber: '#56dcc0',
@@ -11,6 +11,7 @@ export function usePolling<T>(url: string, intervalMs: number): { data: T | null
   const [state, setState] = useState<{ data: T | null; failed: boolean }>({ data: null, failed: false });
   useEffect(() => {
     const abort = new AbortController();
+    let lastText = '';
     let timer: ReturnType<typeof setTimeout>;
     const load = async () => {
       let next = intervalMs;
@@ -20,7 +21,9 @@ export function usePolling<T>(url: string, intervalMs: number): { data: T | null
         const data = (await res.json()) as T;
         // The server answers while it is still filling up, so look again soon.
         if (Array.isArray(data) && data.length === 0) next = 4_000;
-        setState({ data, failed: false });
+                const text = JSON.stringify(data);
+        // Keep the old object when nothing changed, so the map does not redraw.
+        if (text !== lastText) { lastText = text; setState({ data, failed: false }); } else setState((s) => (s.failed ? { ...s, failed: false } : s));
       } catch {
         if (abort.signal.aborted) return;
         next = 5_000;
@@ -49,24 +52,48 @@ const fold = (s: string) => s.toLowerCase().normalize('NFD').replace(/\p{M}/gu, 
 export interface NewsFilter {
   country: string | null;
   category: Category | null;
+  lang: string | null;
+  kind: OutletKind | null;
   hours: number;
   query: string;
   sort: 'newest' | 'reported';
 }
 
-export function filterStories(stories: Story[], f: NewsFilter, now = Date.now()): Story[] {
-  const needle = fold(f.query.trim());
-  const list = stories.filter((s) =>
-    (!f.country || s.countries.includes(f.country)) &&
-    (!f.category || s.category === f.category) &&
-    now - Date.parse(s.publishedAt) <= f.hours * 3600_000 &&
-    (!needle || fold(`${s.title} ${s.summary} ${s.outlet}`).includes(needle)));
-  return f.sort === 'reported' ? list.toSorted((a, b) => b.others.length - a.others.length) : list;
+export function newsParams(f: NewsFilter): URLSearchParams {
+  const p = new URLSearchParams({ hours: String(f.hours), sort: f.sort });
+  for (const key of ['country', 'category', 'lang', 'kind'] as const) if (f[key]) p.set(key, f[key]);
+  if (f.query.trim()) p.set('q', f.query.trim());
+  return p;
 }
 
-export function filterCameras(cameras: Camera[], country: string | null, query: string): Camera[] {
-  const needle = fold(query.trim());
-  return cameras.filter((c) => (!country || c.country === country) && (!needle || fold(`${c.name} ${c.area ?? ''}`).includes(needle)));
+/** The value, once it has stopped changing. */
+export function useSettled<T>(value: T, ms: number): T {
+  const [settled, setSettled] = useState(value);
+  useEffect(() => {
+    const id = setTimeout(() => setSettled(value), ms);
+    return () => clearTimeout(id);
+  }, [value, ms]);
+  return settled;
+}
+
+export interface CameraFilter { country: string | null; query: string; liveOnly: boolean }
+
+export function filterCameras(cameras: Camera[], f: CameraFilter): Camera[] {
+  const words = fold(f.query).split(/\s+/).filter(Boolean);
+  return cameras.filter((c) => {
+    if (f.country && c.country !== f.country) return false;
+    if (f.liveOnly && !c.streamUrl) return false;
+    if (words.length === 0) return true;
+    const text = fold(`${c.name} ${c.area ?? ''}`);
+    return words.every((w) => text.includes(w));
+  });
+}
+
+/** Cameras inside the view, nearest to its centre first. */
+export function camerasInView(cameras: Camera[], v: { west: number; south: number; east: number; north: number; lat: number; lng: number }): Camera[] {
+  const squeeze = Math.cos((v.lat * Math.PI) / 180);
+  const distance = (c: Camera) => (c.lat - v.lat) ** 2 + ((c.lng - v.lng) * squeeze) ** 2;
+  return cameras.filter((c) => c.lat > v.south && c.lat < v.north && c.lng > v.west && c.lng < v.east).sort((a, b) => distance(a) - distance(b));
 }
 
 /** Interleaves countries, so the opening wall shows the world rather than one city. */
@@ -81,19 +108,3 @@ export function mixByCountry(cameras: Camera[]): Camera[] {
   }
   return mixed;
 }
-
-export interface CameraCluster { key: string; lat: number; lng: number; cameras: Camera[] }
-
-/** Merges cameras that would overlap at the current zoom. */
-export function clusterCameras(cameras: Camera[], cell: number): CameraCluster[] {
-  if (cell === 0) return cameras.map((c) => ({ key: c.id, lat: c.lat, lng: c.lng, cameras: [c] }));
-  const groups = Map.groupBy(cameras, (c) => `${Math.floor(c.lat / cell)}:${Math.floor(c.lng / cell)}`);
-  return [...groups].map(([key, list]) => ({
-    key: `${cell}/${key}`,
-    lat: list.reduce((n, c) => n + c.lat, 0) / list.length,
-    lng: list.reduce((n, c) => n + c.lng, 0) / list.length,
-    cameras: list,
-  }));
-}
-
-export const cellFor = (altitude: number) => (altitude > 1.4 ? 2 : altitude > 0.7 ? 0.8 : altitude > 0.3 ? 0.25 : altitude > 0.12 ? 0.06 : 0);
