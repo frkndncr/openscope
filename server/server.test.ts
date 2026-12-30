@@ -4,7 +4,7 @@ import { categorize, findCountries } from './classify.ts';
 import type { Feed } from './feeds.ts';
 import { openDb } from './db.ts';
 import { checked, readDefaultTime } from './imagery.ts';
-import { batchNames, parseGkg, readPlaces } from './gdelt.ts';
+import { batchNames, domainCountry, parseGkg, readPlaces } from './gdelt.ts';
 import { isPlaceholder, sniff } from './media.ts';
 import { NewsStore, parseFeed, type NewsQuery } from './news.ts';
 import { expose } from '../src/map/sentinel.ts';
@@ -215,5 +215,26 @@ describe('flights', () => {
     expect(a).toMatchObject({ id: 'def', callsign: 'DLH9', lat: 40, lng: 28, heading: 180 });
     expect(Math.round(a!.altitude!)).toBe(10668);
     expect(Math.round(a!.velocity!)).toBe(231);
+  });
+});
+
+describe('site country', () => {
+  it('reads country domains and skips ones sold worldwide', () => {
+    expect(domainCountry('hurriyet.com.tr')).toBe('TR');
+    expect(domainCountry('bbc.co.uk')).toBe('GB');
+    expect(domainCountry('spiegel.de')).toBe('DE');
+    expect(domainCountry('example.io')).toBeNull();
+    expect(domainCountry('reuters.com')).toBeNull();
+  });
+});
+
+describe('keyword search text', () => {
+  it('matches terms from the start of a word only', async () => {
+    const { searchable, searchKey, highlight } = await import('../shared/text.ts');
+    const text = searchable('Kim calls US “tiranic”; İran’ın nükleer programı');
+    expect(text.includes(searchKey('iran'))).toBe(true);
+    expect(text.includes(searchKey('ranic'))).toBe(false);
+    expect(text.includes(searchKey('"nukleer programi"'))).toBe(true);
+    expect(highlight('tiranic Iran', ['iran']).filter((s) => s.hit).map((s) => s.text)).toEqual(['Iran']);
   });
 });

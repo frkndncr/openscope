@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Camera, SourceStatus } from '../../server/types.ts';
 import { useI18n } from '../i18n';
-import { camerasInView, filterCameras, mixByCountry, useTick } from '../lib';
+import { camerasInView, filterCameras, mixByCountry, useSettled, useTick } from '../lib';
 import type { Viewport } from '../map/WorldMap';
 
 const PAGE = 12;
@@ -18,14 +18,15 @@ function Picture({ camera, tick, lazy }: { camera: Camera; tick: number; lazy?: 
 interface PanelProps {
   cameras: Camera[] | null;
   country: string | null;
-  query: string;
   view: Viewport | null;
   onOpen: (camera: Camera) => void;
   onCountry: (code: string) => void;
 }
 
-export function CameraPanel({ cameras, country, query, view, onOpen, onCountry }: PanelProps) {
+export function CameraPanel({ cameras, country, view, onOpen, onCountry }: PanelProps) {
   const { t, countryName, lang } = useI18n();
+  const [search, setSearch] = useState('');
+  const query = useSettled(search, 250);
   const tick = useTick(60_000);
   const [limit, setLimit] = useState(PAGE);
   const [liveOnly, setLiveOnly] = useState(false);
@@ -45,14 +46,18 @@ export function CameraPanel({ cameras, country, query, view, onOpen, onCountry }
   const uncovered = ready && matches.length === 0 && country !== null && !covered.some(([c]) => c === country);
 
   return (
-    <section className="panel" aria-labelledby="cameras-title">
-      <header className="panel__head">
-        <h2 id="cameras-title">{t.cameras}</h2>
-        <span role="status">{ready ? t.cameraCount(matches.length) : t.loading}</span>
-      </header>
-      <div className="panel__options">
-        <label><input type="checkbox" checked={liveOnly} onChange={(e) => setLiveOnly(e.target.checked)} />{t.liveOnly}</label>
-        {area && <span>{t.inView}</span>}
+    <div className="tool">
+      <div className="tool__search">
+        <label className="field">
+          <svg className="field__icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.6" /><path d="M10.4 10.4 14 14" /></svg>
+          <span className="sr-only">{t.cameraSearch}</span>
+          <input type="search" value={search} placeholder={t.cameraSearch} spellCheck={false} autoComplete="off" onChange={(e) => setSearch(e.target.value)} />
+          {search && <button type="button" className="field__clear" onClick={() => setSearch('')}>{t.clear}</button>}
+        </label>
+      </div>
+      <div className="tool__bar">
+        <label className="toggle toggle--lamp"><input type="checkbox" checked={liveOnly} onChange={(e) => setLiveOnly(e.target.checked)} />{t.liveOnly}</label>
+        <span role="status">{ready ? t.cameraCount(matches.length) : t.loading}{area && <em> {t.inView}</em>}</span>
       </div>
       <div className="panel__scroll" tabIndex={-1}>
         {uncovered && <p className="empty">{t.noCameras(countryName(country))}</p>}
@@ -77,7 +82,7 @@ export function CameraPanel({ cameras, country, query, view, onOpen, onCountry }
         </ul>
         {matches.length > limit && <button type="button" className="more" onClick={() => setLimit(limit + PAGE)}>{t.showMore}</button>}
       </div>
-    </section>
+    </div>
   );
 }
 

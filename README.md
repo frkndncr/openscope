@@ -13,9 +13,12 @@ and natural hazards on a satellite globe. No accounts and no API keys. The inter
 - **The newest satellite photo of any place.** One button finds the latest clear Sentinel-2 pass over the map
   centre at 10 m detail, with its date and cloud cover. That is days ago in dry places and can be months ago in
   cloudy ones.
-- **News from around the world.** About 40 chosen outlets and official bodies, plus the world press in more than 60
-  languages through GDELT, updated every 15 minutes. Stories are sorted into politics, military, intelligence,
-  cyber, health, disaster, and economy, and pinned to the city they are about where it is known.
+- **News from around the world.** About 50 chosen outlets and official bodies, plus the whole world press in more
+  than 60 languages through GDELT, updated every 15 minutes: well over 100,000 stories a day. Stories are sorted into
+  politics, military, intelligence, cyber, health, disaster, economy, and general, and pinned to the city they are
+  about where it is known.
+- **Keyword search.** Every word must appear, `"a quoted phrase"` must appear as written, and `-word` leaves a word
+  out. Words match from their start in any language, and matches are highlighted.
 - **Corroboration at a glance.** Reports of the same story in one language are grouped, so you can see how many
   outlets carry it. Known outlets are marked as independent, public, state-funded, or official.
 - **About 28,500 public cameras** from 33 networks in 12 countries and territories, about 1,500 of them live video.

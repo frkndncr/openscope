@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { Camera, Category, OutletKind } from '../server/types.ts';
+import { fold } from '../shared/text.ts';
 
 export const CATEGORY_COLORS: Record<Category, string> = {
   politics: '#8ab8ff', military: '#ff7d66', intelligence: '#cda6ff', cyber: '#56dcc0',
@@ -7,9 +8,11 @@ export const CATEGORY_COLORS: Record<Category, string> = {
 };
 
 /** Polls a JSON endpoint and keeps the last good data when a request fails. */
-export function usePolling<T>(url: string, intervalMs: number): { data: T | null; failed: boolean } {
+export function usePolling<T>(url: string | null, intervalMs: number): { data: T | null; failed: boolean } {
   const [state, setState] = useState<{ data: T | null; failed: boolean }>({ data: null, failed: false });
   useEffect(() => {
+    // No address means the feature is idle, such as flights while zoomed out.
+    if (!url) { setState({ data: null, failed: false }); return; }
     const abort = new AbortController();
     let lastText = '';
     let timer: ReturnType<typeof setTimeout>;
@@ -37,6 +40,35 @@ export function usePolling<T>(url: string, intervalMs: number): { data: T | null
   return state;
 }
 
+/** The current time, updated every second, for live clocks. */
+export function useClock(): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, []);
+  return now;
+}
+
+/** Fetches JSON once per address. Error bodies of the form { error } come back as a message. */
+export function useFetch<T>(url: string | null): { data: T | null; error: string | null; loading: boolean } {
+  const [state, setState] = useState<{ data: T | null; error: string | null; loading: boolean }>({ data: null, error: null, loading: false });
+  useEffect(() => {
+    if (!url) { setState({ data: null, error: null, loading: false }); return; }
+    const abort = new AbortController();
+    setState({ data: null, error: null, loading: true });
+    fetch(url, { signal: abort.signal })
+      .then(async (res) => {
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(typeof body?.error === 'string' ? body.error : `HTTP ${res.status}`);
+        setState({ data: body as T, error: null, loading: false });
+      })
+      .catch((e: unknown) => { if (!abort.signal.aborted) setState({ data: null, error: e instanceof Error ? e.message : String(e), loading: false }); });
+    return () => abort.abort();
+  }, [url]);
+  return state;
+}
+
 /** A counter that ticks on an interval, for reloading pictures and ages. */
 export function useTick(ms: number): number {
   const [tick, setTick] = useState(0);
@@ -46,8 +78,6 @@ export function useTick(ms: number): number {
   }, [ms]);
   return tick;
 }
-
-const fold = (s: string) => s.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replace(/ı/g, 'i');
 
 export interface NewsFilter {
   country: string | null;

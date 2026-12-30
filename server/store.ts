@@ -55,10 +55,12 @@ async function catchUp(count: number): Promise<number> {
   let failure: unknown = null;
   let done = 0;
   for (const name of batchNames(Date.now(), count)) {
-    if (hasBatch.get(name)) { done += 1; continue; }
+    // The key names the parser version, so batches read by a stricter parser are read again.
+    const key = `v2/${name}`;
+    if (hasBatch.get(key)) { done += 1; continue; }
     try {
       news.add(await loadBatch(name));
-      addBatch.run(name, Date.now());
+      addBatch.run(key, Date.now());
       done += 1;
     } catch (error) {
       // The newest file is often a few minutes late, and some are never published.
@@ -116,9 +118,9 @@ export async function start(): Promise<void> {
   await Promise.all(jobs);
   setInterval(() => news.prune(), 60 * MINUTE).unref();
   news.prune();
-  // First the last hour, so the map fills quickly, then the previous six.
+  // First the last hour, so the map fills quickly, then the rest of the day.
   await every(gdelt, 5 * MINUTE, () => catchUp(4));
-  const back = async () => { await catchUp(28); };
+  const back = async () => { await catchUp(96); };
   back().catch((error) => console.warn('GDELT backfill:', error));
 }
 

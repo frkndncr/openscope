@@ -3,10 +3,9 @@ import type { Category, Country, Lang } from './types.ts';
 
 export const COUNTRIES = countries as Country[];
 
-/** Lowercases, strips accents, and folds Turkish dotted/dotless i, so both languages match one way. */
-export function fold(text: string): string {
-  return text.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replace(/ı/g, 'i').replace(/[’‘`]/g, "'");
-}
+import { fold } from '../shared/text.ts';
+
+export { fold };
 
 /** Demonyms, capitals, regions, and institutions, already folded. */
 const ALIASES: Record<string, string> = {

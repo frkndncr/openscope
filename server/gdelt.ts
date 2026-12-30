@@ -1,5 +1,5 @@
 import { inflateRawSync } from 'node:zlib';
-import { categorizeStrict, fold, isNoise } from './classify.ts';
+import { categorize, categorizeStrict, fold, isNoise } from './classify.ts';
 import fips from './data/fips.json' with { type: 'json' };
 import { cleanText, fetchBytes, safeUrl } from './http.ts';
 import type { Article } from './news.ts';
@@ -88,6 +88,25 @@ function languageOf(field: string): string {
   try { return Intl.getCanonicalLocales(code)[0] ?? 'und'; } catch { return 'und'; }
 }
 
+/** Country-code domains that are sold worldwide and say nothing about where a site is. */
+const OPEN_TLDS = new Set(['io', 'co', 'tv', 'me', 'fm', 'ai', 'ly', 'gg', 'to', 'cc', 'ws', 'nu', 'am', 'eu', 'su']);
+const KNOWN = new Set(Object.values(fips as Record<string, string>));
+
+/** The country of a site from its domain, as in hurriyet.com.tr or spiegel.de. */
+export function domainCountry(domain: string): string | null {
+  const tld = domain.toLowerCase().split('.').at(-1) ?? '';
+  if (tld === 'uk') return 'GB';
+  if (tld.length !== 2 || OPEN_TLDS.has(tld)) return null;
+  const code = tld.toUpperCase();
+  return KNOWN.has(code) ? code : null;
+}
+
+/** Themes of stories that do not belong on an intelligence desk. */
+const OFF_DESK = /^(TAX_FNCACT_(ACTOR|ACTRESS|SINGER|ATHLETE|FOOTBALLER|COACH|RAPPER|MUSICIAN))$/;
+
+/** Tag, category, and archive pages, whose titles are labels rather than headlines. */
+const JUNK_TITLE = /^(tags?|category|categories|archives?|topics?|etiket|kategori|search results)\s*[:|]|\w_\w|^page \d/i;
+
 const SITE_SUFFIX = /\s+[|–—-]\s+[^|–—-]{2,40}$/u;
 
 export function parseGkg(text: string, now = Date.now()): Article[] {
@@ -101,15 +120,20 @@ export function parseGkg(text: string, now = Date.now()): Article[] {
     if (!url || !title) continue;
     const short = title.replace(SITE_SUFFIX, '');
     if (short.length >= 25) title = short;
-    if (title.length < 20 || title.length > 240) continue;
+    if (title.length < 20 || title.length > 240 || JUNK_TITLE.test(title)) continue;
     const lang = languageOf(f[25]!);
     if (isNoise(title)) continue;
-    // Where headline words can be read, a headline without any needs strong themes to get in.
     const readable = lang === 'en' || lang === 'tr';
-    const category = (readable ? categorizeStrict(title) : null) ?? themeCategory(f[8]!, readable ? 20 : 10);
+    const themes = f[8]!;
+    // Headline words first where they can be read, then GDELT's themes; the rest is general news.
+    const category = (readable ? categorizeStrict(title) : null) ?? themeCategory(themes, readable ? 8 : 4) ?? (readable ? categorize(title, '') : 'general');
+    if (category === 'general' && themes.split(';').some((t) => OFF_DESK.test(t.split(',')[0]!))) continue;
     const place = readPlaces(f[10]!, title);
-    // Sport, showbiz, and local colour score no category and are dropped here.
-    if (!category || place.countries.length === 0) continue;
+    if (place.countries.length === 0) {
+      const home = domainCountry(domain);
+      if (!home) continue;
+      place.countries.push(home);
+    }
     const d = f[1]!;
     const published = Date.UTC(+d.slice(0, 4), +d.slice(4, 6) - 1, +d.slice(6, 8), +d.slice(8, 10), +d.slice(10, 12));
     out.push({

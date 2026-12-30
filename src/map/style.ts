@@ -66,7 +66,7 @@ export function buildStyle(lang: Lang): StyleSpecification {
       terrain: { type: 'raster-dem', tiles: ['https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'], tileSize: 256, maxzoom: 13, encoding: 'terrarium', attribution: 'Terrain: Mapzen, USGS, and others' },
       omt: { type: 'vector', url: 'https://tiles.openfreemap.org/planet' },
       countries: { type: 'geojson', data: '/world.json' },
-      cameras: empty, news: empty, hazards: empty,
+      cameras: empty, news: empty, hazards: empty, flights: empty, recon: empty,
     },
     layers: [
       { id: 'ocean', type: 'background', paint: { 'background-color': '#07131c' } },
@@ -78,7 +78,7 @@ export function buildStyle(lang: Lang): StyleSpecification {
       { id: 'road', type: 'line', source: 'omt', 'source-layer': 'transportation', minzoom: 11, filter: ['match', ['get', 'class'], ['motorway', 'trunk', 'primary', 'secondary'], true, false], paint: { 'line-color': 'rgba(255,255,255,0.45)', 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 0.6, 16, 3] } },
       { id: 'region-line', type: 'line', source: 'omt', 'source-layer': 'boundary', minzoom: 4, filter: ['all', ['==', ['get', 'admin_level'], 4], ['!=', ['get', 'maritime'], 1]], paint: { 'line-color': 'rgba(255,255,255,0.28)', 'line-width': 0.7 } },
       { id: 'country-line', type: 'line', source: 'omt', 'source-layer': 'boundary', filter: ['all', ['==', ['get', 'admin_level'], 2], ['!=', ['get', 'maritime'], 1]], paint: { 'line-color': 'rgba(255,255,255,0.62)', 'line-width': ['interpolate', ['linear'], ['zoom'], 1, 0.6, 6, 1.5] } },
-      { id: 'country-selected', type: 'line', source: 'countries', maxzoom: 7, filter: ['==', ['get', 'code'], ''], paint: { 'line-color': '#ffcf70', 'line-width': 2.2 } },
+      { id: 'country-selected', type: 'line', source: 'countries', maxzoom: 7, filter: ['==', ['get', 'code'], ''], paint: { 'line-color': '#4cc9dd', 'line-width': 2 } },
       // Cameras: a soft glow under a small core, like street lamps from orbit.
       { id: 'camera-glow', type: 'circle', source: 'cameras', paint: { 'circle-color': '#ffb23e', 'circle-blur': 1, 'circle-opacity': ['interpolate', ['linear'], ['zoom'], 1, 0.05, 4, 0.12, 9, 0.5], 'circle-radius': ['interpolate', ['linear'], ['zoom'], 1, 3.5, 6, 7, 12, 17] } },
       { id: 'camera', type: 'circle', source: 'cameras', paint: { 'circle-color': ['case', ['get', 'live'], '#fff3d0', '#ffcf70'], 'circle-opacity': ['interpolate', ['linear'], ['zoom'], 1, 0.45, 5, 0.8, 8, 1], 'circle-radius': ['interpolate', ['linear'], ['zoom'], 1, 0.6, 6, 1.8, 10, 4.5, 14, 8], 'circle-stroke-color': '#4d2f00', 'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 7, 0, 10, 1.2] } },
@@ -92,6 +92,13 @@ export function buildStyle(lang: Lang): StyleSpecification {
           'circle-radius': ['interpolate', ['linear'], ['ln', ['get', 'outlets']], 0, 3.6, 5, 11],
         },
       }) as unknown as LayerSpecification),
+      // Aircraft: a plane pointed along its track; the callsign appears close in.
+      { id: 'flight', type: 'symbol', source: 'flights', layout: { 'icon-image': ['case', ['get', 'ground'], 'plane-ground', 'plane'], 'icon-size': ['interpolate', ['linear'], ['zoom'], 4, 0.55, 9, 0.85, 13, 1.1], 'icon-rotate': ['get', 'heading'], 'icon-rotation-alignment': 'map', 'icon-allow-overlap': true, 'icon-ignore-placement': true, 'symbol-sort-key': ['get', 'altitude'] } },
+      { id: 'flight-label', type: 'symbol', source: 'flights', minzoom: 7.5, layout: { 'text-field': ['get', 'callsign'], 'text-font': ['Noto Sans Regular'], 'text-size': 10.5, 'text-offset': [0, 1.5], 'text-anchor': 'top', 'text-optional': true }, paint: { 'text-color': '#bfeef6', 'text-halo-color': 'rgba(4,8,12,0.9)', 'text-halo-width': 1.2 } },
+      // The host from the last lookup.
+      { id: 'recon-ring', type: 'circle', source: 'recon', paint: { 'circle-color': 'rgba(76,201,221,0.12)', 'circle-radius': ['interpolate', ['linear'], ['zoom'], 2, 10, 12, 26], 'circle-stroke-color': '#4cc9dd', 'circle-stroke-width': 1.5 } },
+      { id: 'recon-dot', type: 'circle', source: 'recon', paint: { 'circle-color': '#4cc9dd', 'circle-radius': 4, 'circle-stroke-color': '#04080c', 'circle-stroke-width': 1.5 } },
+      { id: 'recon-label', type: 'symbol', source: 'recon', layout: { 'text-field': ['get', 'ip'], 'text-font': ['Noto Sans Bold'], 'text-size': 12, 'text-offset': [0, 1.6], 'text-anchor': 'top' }, paint: { 'text-color': '#e4edf1', 'text-halo-color': 'rgba(4,8,12,0.95)', 'text-halo-width': 1.4 } },
       label('label-road', ['has', 'name'], { minzoom: 13, layout: { 'symbol-placement': 'line', 'text-size': 11 } }, lang, 'transportation_name'),
       label('label-town', ['match', ['get', 'class'], ['town', 'village', 'suburb'], true, false], { minzoom: 9, layout: { 'text-size': 12 } }, lang),
       label('label-city', ['==', ['get', 'class'], 'city'], { minzoom: 3.6, layout: { 'text-size': ['interpolate', ['linear'], ['zoom'], 4, 11, 10, 16], 'symbol-sort-key': ['get', 'rank'] } }, lang),

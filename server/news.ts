@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { parseTerms, searchable, searchKey } from '../shared/text.ts';
 import { categorize, findCountries, fold } from './classify.ts';
 import type { Feed } from './feeds.ts';
 import { asList, cleanText, fetchText, parseXml, safeUrl } from './http.ts';
@@ -69,6 +70,9 @@ export class NewsStore {
 
   constructor(db: DatabaseSync, now = Date.now()) {
     this.db = db;
+    // Rows stored before word-start search get their search text rebuilt once.
+    db.function('searchable', { deterministic: true }, (text) => searchable(String(text)));
+    db.exec("UPDATE stories SET folded = searchable(folded) WHERE substr(folded, 1, 1) <> ' '");
     for (const r of db.prepare('SELECT id, title, lang, published FROM stories WHERE published > ?').all(now - GROUP_MS) as Row[]) this.remember(r.id, r.title, r.lang, r.published, []);
     for (const r of db.prepare('SELECT story, outlet FROM reports').all() as Row[]) this.groups.get(r.story)?.outlets.add(r.outlet);
   }
@@ -115,7 +119,7 @@ export class NewsStore {
       for (const a of articles) {
         if (seen.get(a.url)) continue;
         added += 1;
-        const folded = fold(`${a.title} ${a.summary} ${a.outlet} ${a.place ?? ''}`);
+        const folded = searchable(`${a.title} ${a.summary} ${a.outlet} ${a.place ?? ''}`);
         let id = this.findGroup(a);
         if (id === null) {
           id = Number(addStory.run(a.title, a.summary, a.url, a.outlet, a.kind, a.lang, a.category, a.countries.join(), a.published, a.lat, a.lng, a.place, folded).lastInsertRowid);
@@ -140,6 +144,8 @@ export class NewsStore {
 
   prune(now = Date.now()) {
     this.db.prepare('DELETE FROM stories WHERE published < ?').run(now - KEEP_MS);
+    // Uncategorised stories one outlet carried are the bulk of the world press; three days of them is plenty.
+    this.db.prepare("DELETE FROM stories WHERE published < ? AND category = 'general' AND outlets = 1").run(now - 3 * 24 * HOUR);
     this.db.prepare('DELETE FROM batches WHERE at < ?').run(now - KEEP_MS);
     for (const [id, g] of this.groups) if (g.published < now - GROUP_MS) this.groups.delete(id);
     for (const [w, ids] of this.index) {
@@ -155,7 +161,9 @@ export class NewsStore {
     if (q.category && !skipCategory) { parts.push('s.category = ?'); args.push(q.category); }
     if (q.lang) { parts.push('s.lang = ?'); args.push(q.lang); }
     if (q.kind) { parts.push('s.kind = ?'); args.push(q.kind); }
-    for (const word of fold(q.q ?? '').split(/\s+/).filter(Boolean).slice(0, 6)) { parts.push('instr(s.folded, ?) > 0'); args.push(word); }
+    const { include, exclude } = parseTerms(q.q ?? '');
+    for (const term of include.map(searchKey)) if (term.trim()) { parts.push('instr(s.folded, ?) > 0'); args.push(term); }
+    for (const term of exclude.map(searchKey)) if (term.trim()) { parts.push('instr(s.folded, ?) = 0'); args.push(term); }
     return { sql: parts.join(' AND '), args };
   }
 

@@ -2,7 +2,7 @@ import { AttributionControl, Map as MapGL, NavigationControl, Popup, ScaleContro
 import 'maplibre-gl/dist/maplibre-gl.css';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 import { useEffect, useRef, useState } from 'react';
-import type { Camera, Country, Imagery, StoryPoint, WorldEvent } from '../../server/types.ts';
+import type { Aircraft, Camera, Country, Imagery, ShodanHost, StoryPoint, WorldEvent } from '../../server/types.ts';
 import { useI18n } from '../i18n';
 import { newestScene, type SentinelScene } from './sentinel';
 import { BASEMAPS, BASEMAP_LAYERS, buildStyle, CLOUD_LAYERS, dailyDate, LABEL_LAYERS, nameIn, type Basemap } from './style';
@@ -18,6 +18,10 @@ interface Props {
   cameras: Camera[];
   events: WorldEvent[];
   imagery: Imagery | null;
+  aircraft: Aircraft[];
+  flightsOn: boolean;
+  onToggleFlights: (on: boolean) => void;
+  recon: ShodanHost | null;
   selected: string | null;
   focus: Focus | null;
   panels: boolean;
@@ -55,6 +59,27 @@ function linkList(items: { title: string; url: string; detail: string }[], headi
   }
   return box;
 }
+
+const PLANE = 'M16 1 L17.6 11 L31 18.4 L31 20.6 L17.6 17 L17.2 25 L22.5 29 L22.5 30.6 L16 28.6 L9.5 30.6 L9.5 29 L14.8 25 L14.4 17 L1 20.6 L1 18.4 L14.4 11 Z';
+
+/** A plane drawn at twice the size, for sharp edges on dense screens. */
+function planeImage(fill: string): ImageData {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 64;
+  const g = canvas.getContext('2d')!;
+  g.scale(2, 2);
+  const path = new Path2D(PLANE);
+  g.lineJoin = 'round';
+  g.lineWidth = 2.2;
+  g.strokeStyle = 'rgba(4,8,12,0.9)';
+  g.stroke(path);
+  g.fillStyle = fill;
+  g.fill(path);
+  return g.getImageData(0, 0, 64, 64);
+}
+
+const feet = (m: number | null) => (m === null ? '–' : `${Math.round(m * 3.28084).toLocaleString()} ft`);
+const knots = (v: number | null) => (v === null ? '–' : `${Math.round(v * 1.94384)} kt`);
 
 /** Zoom that fits a country's largest landmass. */
 function countryZoom(shape: any): number {
@@ -95,6 +120,8 @@ export default function WorldMap(props: Props) {
       return;
     }
     m.addControl(new AttributionControl({ compact: true }), 'bottom-right');
+    // Credits start folded, so they do not cover the globe; the (i) button opens them.
+    m.once('idle', () => host.current?.querySelector('.maplibregl-ctrl-attrib')?.classList.remove('maplibregl-compact-show'));
     m.addControl(new NavigationControl({ visualizePitch: true }), 'bottom-right');
     m.addControl(new ScaleControl(), 'bottom-right');
 
@@ -135,6 +162,26 @@ export default function WorldMap(props: Props) {
       const hazards = near(e, ['hazard']).map((f) => events[f.properties.i]).filter((x) => x !== undefined);
       if (hazards.length > 0) return void popup(linkList(hazards.slice(0, 6).map((h) => ({ title: h.title, url: h.url, detail: `${h.source}, ${ago(h.at)}` })), null));
 
+      const planes = near(e, ['flight']);
+      if (planes.length > 0) {
+        const plane = latest.current.aircraft[planes[0]!.properties.i];
+        if (plane) {
+          const box = document.createElement('div');
+          const h = document.createElement('strong');
+          h.className = 'mono';
+          h.textContent = plane.callsign || plane.id;
+          const small = document.createElement('small');
+          small.textContent = [plane.country, plane.onGround ? text.onGround : feet(plane.altitude), knots(plane.velocity), plane.heading === null ? null : `${Math.round(plane.heading)}°`].filter(Boolean).join(', ');
+          const a = document.createElement('a');
+          a.href = `https://globe.adsbexchange.com/?icao=${encodeURIComponent(plane.id)}`;
+          a.target = '_blank';
+          a.rel = 'noopener noreferrer';
+          a.textContent = text.flightTrack;
+          box.append(h, small, a);
+          return void popup(box);
+        }
+      }
+
       const lamps = near(e, ['camera']);
       if (lamps.length === 1 || (lamps.length > 0 && m.getZoom() >= 13)) return onOpenCamera(cameras[lamps[0]!.properties.i]!);
       if (lamps.length > 1) return void m.easeTo({ center: e.lngLat, zoom: m.getZoom() + 2.5, duration: 900 });
@@ -142,8 +189,13 @@ export default function WorldMap(props: Props) {
       const [land] = m.getZoom() < 5 ? m.queryRenderedFeatures(e.point, { layers: ['country-hit'] }) : [];
       if (land?.properties.code) onSelectCountry(land.properties.code);
     });
-    m.on('mousemove', (e) => { m.getCanvas().style.cursor = near(e, ['news-far', 'news-near', 'hazard', 'camera']).length > 0 ? 'pointer' : ''; });
-    m.once('style.load', () => { setMap(m); requestAnimationFrame(turn); });
+    m.on('mousemove', (e) => { m.getCanvas().style.cursor = near(e, ['news-far', 'news-near', 'hazard', 'camera', 'flight']).length > 0 ? 'pointer' : ''; });
+    m.once('style.load', () => {
+      m.addImage('plane', planeImage('#4cc9dd'), { pixelRatio: 2 });
+      m.addImage('plane-ground', planeImage('#849ca8'), { pixelRatio: 2 });
+      setMap(m);
+      requestAnimationFrame(turn);
+    });
     return () => { turning = false; sceneJob.current?.abort(); m.remove(); };
   }, []);
 
@@ -152,7 +204,7 @@ export default function WorldMap(props: Props) {
     if (!map) return;
     const fit = () => {
       const wide = innerWidth > 1080 && props.panels;
-      map.easeTo({ padding: { left: wide ? 400 : 0, right: wide ? 370 : 0, top: wide ? 70 : 50, bottom: wide ? 60 : 40 }, duration: 0 });
+      map.easeTo({ padding: { left: wide ? 420 : 0, right: wide ? 400 : 0, top: wide ? 60 : 50, bottom: wide ? 60 : 40 }, duration: 0 });
     };
     fit();
     addEventListener('resize', fit);
@@ -168,6 +220,14 @@ export default function WorldMap(props: Props) {
   useEffect(() => {
     void map?.getSource<GeoJSONSource>('hazards')?.setData(collection(props.events, (_, i) => ({ i })));
   }, [map, props.events]);
+
+  useEffect(() => {
+    void map?.getSource<GeoJSONSource>('flights')?.setData(collection(props.flightsOn ? props.aircraft : [], (a, i) => ({ i, heading: a.heading ?? 0, ground: a.onGround, altitude: a.altitude ?? 0, callsign: a.callsign })));
+  }, [map, props.aircraft, props.flightsOn]);
+  useEffect(() => {
+    const r = props.recon;
+    void map?.getSource<GeoJSONSource>('recon')?.setData(collection(r && r.lat !== null && r.lng !== null ? [{ lat: r.lat, lng: r.lng, ip: r.ip }] : [], (h) => ({ ip: h.ip })));
+  }, [map, props.recon]);
 
   useEffect(() => {
     if (!map) return;
@@ -283,6 +343,7 @@ export default function WorldMap(props: Props) {
           {(Object.keys(LAYER_GROUPS) as LayerKey[]).map((key) => (
             <label key={key} data-layer={key}><input type="checkbox" checked={layers[key]} onChange={(e) => setLayers({ ...layers, [key]: e.target.checked })} />{t.layer[key]}</label>
           ))}
+          <label data-layer="flights"><input type="checkbox" checked={props.flightsOn} onChange={(e) => props.onToggleFlights(e.target.checked)} />{t.layer.flights}</label>
           <label data-layer="radar"><input type="checkbox" checked={radar} onChange={(e) => setRadar(e.target.checked)} />{t.radar}</label>
           <label data-layer="terrain"><input type="checkbox" checked={terrain} onChange={(e) => setTerrain(e.target.checked)} />{t.terrain}</label>
           <button type="button" className="toggles__panels" onClick={props.onTogglePanels}>{props.panels ? t.hidePanels : t.showPanels}</button>

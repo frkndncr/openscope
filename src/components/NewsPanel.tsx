@@ -1,12 +1,18 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { CATEGORIES, OUTLET_KINDS, type Advisory, type NewsPage, type Story } from '../../server/types.ts';
+import { highlight, parseTerms } from '../../shared/text.ts';
 import { useI18n } from '../i18n';
 import { CATEGORY_COLORS, useTick, type NewsFilter } from '../lib';
 
 const color = (c: keyof typeof CATEGORY_COLORS) => ({ '--cat': CATEGORY_COLORS[c] }) as React.CSSProperties;
 const LANGUAGES = ['tr', 'en', 'ar', 'de', 'es', 'fa', 'fr', 'he', 'hi', 'it', 'pt', 'ru', 'uk', 'zh'];
 
-function StoryItem({ story, onCountry }: { story: Story; onCountry: (code: string) => void }) {
+/** Text with the searched words marked. Folding makes "iran" find "İran". */
+function Marked({ text, terms }: { text: string; terms: string[] }) {
+  return <>{highlight(text, terms).map((s, i) => (s.hit ? <mark key={i}>{s.text}</mark> : s.text))}</>;
+}
+
+function StoryItem({ story, terms, onCountry }: { story: Story; terms: string[]; onCountry: (code: string) => void }) {
   const { t, ago, countryName, lang } = useI18n();
   const kindNote = (kind: Story['kind']) => (kind === 'unrated' ? '' : ` (${t.kind[kind]})`);
   return (
@@ -16,9 +22,9 @@ function StoryItem({ story, onCountry }: { story: Story; onCountry: (code: strin
         <time dateTime={story.publishedAt} title={new Date(story.publishedAt).toLocaleString(lang)}>{ago(story.publishedAt)}</time>
       </p>
       <h3 lang={story.lang} dir="auto">
-        <a href={story.url} target="_blank" rel="noopener noreferrer">{story.title}</a>
+        <a href={story.url} target="_blank" rel="noopener noreferrer"><Marked text={story.title} terms={terms} /></a>
       </h3>
-      {story.summary && <p className="story__summary" lang={story.lang} dir="auto">{story.summary}</p>}
+      {story.summary && <p className="story__summary" lang={story.lang} dir="auto"><Marked text={story.summary} terms={terms} /></p>}
       <p className="story__source">
         <strong>{story.outlet}</strong>{kindNote(story.kind)}
         {story.countries.map((c) => <button key={c} type="button" className="chip" onClick={() => onCountry(c)}>{countryName(c)}</button>)}
@@ -30,7 +36,7 @@ function StoryItem({ story, onCountry }: { story: Story; onCountry: (code: strin
           <ul>
             {story.others.map((o) => (
               <li key={o.url}>
-                <a href={o.url} target="_blank" rel="noopener noreferrer" lang={story.lang} dir="auto">{o.title}</a>
+                <a href={o.url} target="_blank" rel="noopener noreferrer" lang={story.lang} dir="auto"><Marked text={o.title} terms={terms} /></a>
                 <span>{o.outlet}{kindNote(o.kind)}</span>
               </li>
             ))}
@@ -58,13 +64,29 @@ export function NewsPanel({ page, filter, limit, advisory, onFilter, onCountry, 
   useEffect(() => { scroll.current?.scrollTo?.(0, 0); }, [filter]);
   const names = new Intl.DisplayNames([lang], { type: 'language' });
   const all = page ? Object.values(page.counts).reduce((a, b) => a + b, 0) : 0;
+  const terms = useMemo(() => parseTerms(filter.query).include, [filter.query]);
+  const searching = filter.query.trim() !== '';
 
   return (
     <section className="panel" aria-labelledby="news-title">
       <header className="panel__head">
         <h2 id="news-title">{filter.country ? countryName(filter.country) : t.news}</h2>
-        <span role="status">{page ? t.stories(page.total) : t.loading}</span>
+        <span role="status">{page ? (searching ? t.matches(page.total) : t.stories(page.total)) : t.loading}</span>
       </header>
+      <div className="search" role="search">
+        <label className="field">
+          <svg className="field__icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.6" /><path d="M10.4 10.4 14 14" /></svg>
+          <span className="sr-only">{t.newsSearch}</span>
+          <input type="search" value={filter.query} placeholder={t.newsSearchHint} spellCheck={false} autoComplete="off"
+            onChange={(e) => onFilter({ query: e.target.value })} />
+          {searching && <button type="button" className="field__clear" onClick={() => onFilter({ query: '' })}>{t.clear}</button>}
+        </label>
+        <details className="search__help">
+          <summary>{t.searchSyntax}</summary>
+          <p>{t.searchHelp}</p>
+          <ul>{t.searchExamples.map((x) => <li key={x}><button type="button" className="chip mono" onClick={() => onFilter({ query: x })}>{x}</button></li>)}</ul>
+        </details>
+      </div>
       {advisory && (
         <a className="advisory" data-level={advisory.level} href={advisory.url} target="_blank" rel="noopener noreferrer">
           <strong>{t.advisory(advisory.level)}</strong> {t.advisoryBy}
@@ -97,7 +119,7 @@ export function NewsPanel({ page, filter, limit, advisory, onFilter, onCountry, 
       </div>
       <div ref={scroll} className="panel__scroll" tabIndex={-1}>
         {page?.total === 0 && <p className="empty">{t.noNews}</p>}
-        <ul className="stories">{page?.stories.map((s) => <StoryItem key={s.id} story={s} onCountry={onCountry} />)}</ul>
+        <ul className="stories">{page?.stories.map((s) => <StoryItem key={s.id} story={s} terms={terms} onCountry={onCountry} />)}</ul>
         {page && page.total > limit && limit < 200 && <button type="button" className="more" onClick={onMore}>{t.showMore}</button>}
       </div>
     </section>
