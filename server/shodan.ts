@@ -19,6 +19,35 @@ export class ShodanInput extends Error {}
 const str = (v: unknown): string | null => (v === null || v === undefined || v === '' ? null : String(v));
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 
+let lastCall = 0;
+let queue: Promise<unknown> = Promise.resolve();
+
+/** Free keys allow about one request a second, so upstream calls wait their turn. */
+function call(url: string): Promise<Response> {
+  const run = queue.then(async () => {
+    const wait = lastCall + 1100 - Date.now();
+    if (wait > 0) await new Promise((done) => setTimeout(done, wait));
+    lastCall = Date.now();
+    return fetch(url, { signal: AbortSignal.timeout(20_000) });
+  });
+  queue = run.catch(() => {});
+  return run;
+}
+
+/** Shodan answers a burst with 403 or 429; one patient retry clears most of them. */
+async function get(url: string): Promise<Response> {
+  const res = await call(url);
+  if (res.status !== 403 && res.status !== 429 && res.status !== 503) return res;
+  await new Promise((done) => setTimeout(done, 1500));
+  return call(url);
+}
+
+function failure(status: number): Error {
+  if (status === 401) return new Error('Shodan rejected the API key.');
+  if (status === 403 || status === 429) return new Error('Shodan is rate-limiting this key. Try again in a few seconds.');
+  return new Error(`Shodan returned HTTP ${status}.`);
+}
+
 const hostCache = new Map<string, { at: number; value: ShodanHost | null }>();
 const exposureCache = new Map<string, { at: number; value: Exposure }>();
 
@@ -81,13 +110,12 @@ export async function hostLookup(target: string): Promise<ShodanHost | null> {
   const hit = hostCache.get(ip);
   if (hit && Date.now() - hit.at < 10 * 60_000) return hit.value && { ...hit.value, resolvedFrom: from ?? hit.value.resolvedFrom };
 
-  const res = await fetch(`${BASE}/shodan/host/${ip}?key=${KEY}`, { signal: AbortSignal.timeout(20_000) });
+  const res = await get(`${BASE}/shodan/host/${ip}?key=${KEY}`);
   if (res.status === 404) {
     hostCache.set(ip, { at: Date.now(), value: null });
     return null;
   }
-  if (res.status === 401) throw new Error('Shodan rejected the API key.');
-  if (!res.ok) throw new Error(`Shodan returned HTTP ${res.status}.`);
+  if (!res.ok) throw failure(res.status);
   const value = normalizeHost(await res.json(), from);
   hostCache.set(ip, { at: Date.now(), value });
   if (hostCache.size > 500) hostCache.delete(hostCache.keys().next().value!);
@@ -108,9 +136,8 @@ export async function exposure(country: string): Promise<Exposure> {
   if (hit && Date.now() - hit.at < 60 * 60_000) return hit.value;
 
   const facets = encodeURIComponent('port:12,product:10,org:8,vuln:8');
-  const res = await fetch(`${BASE}/shodan/host/count?key=${KEY}&query=country:${cc}&facets=${facets}`, { signal: AbortSignal.timeout(20_000) });
-  if (res.status === 401) throw new Error('Shodan rejected the API key.');
-  if (!res.ok) throw new Error(`Shodan returned HTTP ${res.status}.`);
+  const res = await get(`${BASE}/shodan/host/count?key=${KEY}&query=country:${cc}&facets=${facets}`);
+  if (!res.ok) throw failure(res.status);
   const value = parseExposure(cc, await res.json());
   exposureCache.set(cc, { at: Date.now(), value });
   return value;
