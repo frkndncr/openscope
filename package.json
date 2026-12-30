@@ -1,7 +1,6 @@
 {
   "name": "openscope",
   "private": true,
-  "version": "2.0.0",
   "description": "Open-source OSINT dashboard: live world news by country, public CCTV networks, and natural hazards on a live satellite globe.",
   "license": "MIT",
   "type": "module",
