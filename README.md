@@ -21,6 +21,10 @@ and natural hazards on a satellite globe. No accounts and no API keys. The inter
 - **About 28,500 public cameras** from 33 networks in 12 countries and territories, about 1,500 of them live video.
   Zoom in and the camera wall follows the map.
 - **Hazards** from USGS, GDACS, and NASA EONET, and US State Department travel advice for each country.
+- **Live flights** on the map from the OpenSky Network, with community ADS-B as a fallback. No key.
+- **Host intelligence (optional).** With a Shodan API key, look up any public IP or domain — open ports,
+  services, banners, location, and known vulnerabilities — and see a country's exposed-service statistics.
+  The key stays on the server; the browser never sees it.
 
 OpenScope does not fact-check. Categories, countries, and places are worked out by software and are sometimes
 wrong. Several outlets carrying a story may all be relying on the same wire report. Open the original before you
@@ -49,6 +53,7 @@ Then open <http://localhost:8787>.
 | `PORT`   | `8787`      | Port to listen on                                   |
 | `HOST`   | `127.0.0.1` | Set to `0.0.0.0` to accept connections from outside |
 | `DATA_DIR` | `./data`  | Where the SQLite database is kept. Safe to delete   |
+| `SHODAN_API_KEY` | _(none)_ | Optional. Turns on host intelligence and exposed-service stats. See `.env.example` |
 
 OpenScope has no login or rate limiting. Put it behind a reverse proxy before you expose it to the internet.
 
@@ -90,7 +95,7 @@ The terms of most 511 sites have not been reviewed one by one. Check them before
 Earth Search, RainViewer, Mapzen terrain tiles, OpenFreeMap, OpenMapTiles, OpenStreetMap contributors, and Natural
 Earth. Esri's tiles work without a key, but Esri's own terms apply; get an Esri account for a public or commercial copy.
 
-**News and hazards.** [The GDELT Project](https://www.gdeltproject.org), USGS, GDACS, and NASA EONET.
+**Flights, hosts, news, and hazards.** [OpenSky Network](https://opensky-network.org) and [adsb.lol](https://adsb.lol) for aircraft; [Shodan](https://www.shodan.io) for host intelligence (optional); [The GDELT Project](https://www.gdeltproject.org), USGS, GDACS, and NASA EONET.
 
 **Code and lists.** The Japanese and Oregon camera lists are adapted from
 [gods-eye-view](https://github.com/bilawalsidhu/gods-eye-view) (MIT).

@@ -8,6 +8,8 @@ import { batchNames, parseGkg, readPlaces } from './gdelt.ts';
 import { isPlaceholder, sniff } from './media.ts';
 import { NewsStore, parseFeed, type NewsQuery } from './news.ts';
 import { expose } from '../src/map/sentinel.ts';
+import { parseAdsb, parseOpenSky } from './flights.ts';
+import { normalizeHost, parseExposure } from './shodan.ts';
 import { project, unproject, utm } from '../shared/geo.ts';
 
 const feed: Feed = { id: 'x', outlet: 'X', kind: 'public', lang: 'en', homepage: 'https://x.test', url: 'https://x.test/rss' };
@@ -180,4 +182,38 @@ it('exposes raw satellite bands evenly and leaves gaps transparent', () => {
   expect(out[4 * 1 + 3]).toBe(255);
   expect(out[4 * 1200]).toBeGreaterThan(out[4 * 400]!);
   expect(out[4 * 2299]).toBe(255);
+});
+
+describe('Shodan intelligence', () => {
+  it('normalizes a host record and keeps ports in order', () => {
+    const host = normalizeHost({
+      ip_str: '1.2.3.4', org: 'ACME', country_name: 'Testland', country_code: 'TL', latitude: 1, longitude: 2,
+      ports: [443, 22], hostnames: ['a.test'], vulns: { 'CVE-2021-1': {} },
+      data: [{ port: 22, transport: 'tcp', product: 'OpenSSH', version: '8.9', data: 'SSH-2.0\u0000' }, { port: 443, transport: 'tcp', data: 'x' }],
+    }, 'a.test');
+    expect(host).toMatchObject({ ip: '1.2.3.4', org: 'ACME', countryCode: 'TL', resolvedFrom: 'a.test', ports: [22, 443], vulns: ['CVE-2021-1'] });
+    expect(host.services[0]).toMatchObject({ port: 22, product: 'OpenSSH', banner: 'SSH-2.0' });
+  });
+
+  it('reads exposure facets as strings with counts', () => {
+    const e = parseExposure('TR', { total: 100, facets: { port: [{ value: 443, count: 60 }], product: [{ value: 'nginx', count: 30 }] } });
+    expect(e).toMatchObject({ country: 'TR', total: 100 });
+    expect(e.ports[0]).toEqual({ value: '443', count: 60 });
+    expect(e.vulns).toEqual([]);
+  });
+});
+
+describe('flights', () => {
+  it('reads OpenSky states and drops ones without a position', () => {
+    const list = parseOpenSky({ states: [['abc', 'THY1  ', 'Turkey', 0, 0, 29, 41, 1000, false, 200, 90, 0, null, 1100, '', false, 0], ['x', '', null, 0, 0, null, null]] });
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({ id: 'abc', callsign: 'THY1', lat: 41, lng: 29, heading: 90, onGround: false, source: 'OpenSky Network' });
+  });
+
+  it('reads ADS-B feet and knots into metres and metres per second', () => {
+    const [a] = parseAdsb({ ac: [{ hex: 'def', flight: 'DLH9 ', lat: 40, lon: 28, track: 180, alt_baro: 35000, gs: 450 }] });
+    expect(a).toMatchObject({ id: 'def', callsign: 'DLH9', lat: 40, lng: 28, heading: 180 });
+    expect(Math.round(a!.altitude!)).toBe(10668);
+    expect(Math.round(a!.velocity!)).toBe(231);
+  });
 });

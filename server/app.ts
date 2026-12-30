@@ -5,8 +5,11 @@ import { gzipSync } from 'node:zlib';
 import { STREAM_HOSTS } from './cameras/networks.ts';
 import { COUNTRIES } from './classify.ts';
 import { getMedia } from './media.ts';
+import { flights } from './flights.ts';
+import { exposure, hostLookup, shodanReady, ShodanInput } from './shodan.ts';
 import type { NewsQuery } from './news.ts';
 import { advisories, getCamera, getCameraJson, getEvents, getHosts, getStatus, imagery, news } from './store.ts';
+import type { Box } from './types.ts';
 import { CATEGORIES, OUTLET_KINDS } from './types.ts';
 
 const DIST = resolve(import.meta.dirname, '../dist');
@@ -60,6 +63,7 @@ const API: Record<string, (p: URLSearchParams) => string> = {
   '/api/status': () => JSON.stringify(getStatus()),
   '/api/countries': () => JSON.stringify(COUNTRIES),
   '/api/advisories': () => JSON.stringify(advisories),
+  '/api/config': () => JSON.stringify({ shodan: shodanReady() }),
   '/api/imagery': () => JSON.stringify(imagery),
 };
 
@@ -91,6 +95,17 @@ function send(req: IncomingMessage, res: ServerResponse, status: number, type: s
 const sendJson = (req: IncomingMessage, res: ServerResponse, status: number, data: unknown) =>
   send(req, res, status, TYPES['.json']!, JSON.stringify(data));
 
+function readBox(p: URLSearchParams): Box | null {
+  const read = (k: string) => (p.has(k) && Number.isFinite(Number(p.get(k))) ? Number(p.get(k)) : null);
+  const west = read('west');
+  const south = read('south');
+  const east = read('east');
+  const north = read('north');
+  if (west === null || south === null || east === null || north === null) return null;
+  if (north <= south || east <= west || south < -90 || north > 90 || west < -180 || east > 180) return null;
+  return { west, south, east, north };
+}
+
 async function handle(req: IncomingMessage, res: ServerResponse) {
   if (req.method !== 'GET' && req.method !== 'HEAD') return sendJson(req, res, 405, { error: 'Method not allowed' });
   let path: string;
@@ -116,6 +131,28 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
       return send(req, res, 200, found.type, found.body, 'public, max-age=15');
     } catch {
       return sendJson(req, res, 502, { error: 'The camera operator did not return a picture' });
+    }
+  }
+  if (path === '/api/flights') {
+    const box = readBox(params);
+    if (!box) return sendJson(req, res, 400, { error: 'Pass west, south, east, and north.' });
+    try {
+      return sendJson(req, res, 200, await flights(box));
+    } catch {
+      return sendJson(req, res, 502, { error: 'Flight data is unavailable right now.' });
+    }
+  }
+  if (path === '/api/shodan/host' || path === '/api/shodan/exposure') {
+    if (!shodanReady()) return sendJson(req, res, 503, { error: 'Host intelligence is switched off on this server.' });
+    try {
+      if (path === '/api/shodan/host') {
+        const host = await hostLookup(params.get('q') ?? '');
+        return sendJson(req, res, host ? 200 : 404, host ?? { error: 'Shodan has no record of that host.' });
+      }
+      return sendJson(req, res, 200, await exposure(params.get('country') ?? ''));
+    } catch (error) {
+      const bad = error instanceof ShodanInput;
+      return sendJson(req, res, bad ? 400 : 502, { error: error instanceof Error ? error.message : 'Lookup failed.' });
     }
   }
   if (path.startsWith('/api/')) return sendJson(req, res, 404, { error: 'Not found' });

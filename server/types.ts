@@ -97,3 +97,62 @@ export interface SourceStatus {
 
 /** When each weather satellite's newest picture was taken, or null when unknown. */
 export interface Imagery { meteosat: string | null; clouds: string | null; goesEast: string | null; goesWest: string | null }
+
+export interface ShodanService {
+  port: number;
+  transport: string;
+  product: string | null;
+  version: string | null;
+  cpe: string[];
+  banner: string;
+}
+
+/** One public host as Shodan last saw it. */
+export interface ShodanHost {
+  ip: string;
+  resolvedFrom: string | null;
+  org: string | null;
+  isp: string | null;
+  os: string | null;
+  asn: string | null;
+  city: string | null;
+  country: string | null;
+  countryCode: string | null;
+  lat: number | null;
+  lng: number | null;
+  hostnames: string[];
+  domains: string[];
+  tags: string[];
+  vulns: string[];
+  lastUpdate: string | null;
+  ports: number[];
+  services: ShodanService[];
+}
+
+export interface ExposureFacet { value: string; count: number }
+
+/** Country-wide counts of exposed services, from Shodan's free count endpoint. */
+export interface Exposure {
+  country: string;
+  total: number;
+  ports: ExposureFacet[];
+  products: ExposureFacet[];
+  orgs: ExposureFacet[];
+  vulns: ExposureFacet[];
+}
+
+export interface Box { west: number; south: number; east: number; north: number }
+
+/** One aircraft currently in the air (or just landed), from OpenSky or ADS-B. */
+export interface Aircraft {
+  id: string;
+  callsign: string | null;
+  lat: number;
+  lng: number;
+  heading: number;
+  altitude: number | null;
+  velocity: number | null;
+  country: string | null;
+  onGround: boolean;
+  source: string;
+}

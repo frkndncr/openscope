@@ -33,6 +33,14 @@ it('answers news queries and ignores bad parameters', async () => {
   expect(await res.json()).toMatchObject({ total: expect.any(Number), stories: expect.any(Array) });
 });
 
+it('exposes config and guards the recon and flight routes', async () => {
+  expect(await (await fetch(`${base}/api/config`)).json()).toMatchObject({ shodan: false });
+  expect((await fetch(`${base}/api/shodan/host?q=1.1.1.1`)).status).toBe(503);
+  expect((await fetch(`${base}/api/shodan/exposure?country=TR`)).status).toBe(503);
+  expect((await fetch(`${base}/api/flights`)).status).toBe(400);
+  expect((await fetch(`${base}/api/flights?west=200&south=0&east=1&north=1`)).status).toBe(400);
+});
+
 it('rejects writes', async () => {
   expect((await fetch(`${base}/api/news`, { method: 'POST' })).status).toBe(405);
 });
